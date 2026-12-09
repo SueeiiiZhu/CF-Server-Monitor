@@ -313,6 +313,35 @@ test('offline queries exclude disabled nodes and preserve trigger/recovery dedup
   assert.equal(messages.length, 2);
 });
 
+test('offline and recovery alerts show server groups in client labels and message text', async t => {
+  const messages = setup(t);
+  const settings = makeSettings({
+    notification_language: 'en',
+    notification_template: '{{emoji}} {{event}}\n{{clients}}\n{{message}}'
+  });
+  const db = makeDb(settings, [
+    makeServer(1, { name: ' DE-01 ', server_group: ' GroupA ' }),
+    makeServer(2, { server_group: '  ' }),
+    makeServer(3)
+  ]);
+  db.timestamps.clear();
+  await checkOfflineNodes(db, { siteSettings: settings });
+
+  for (const server of db.servers) db.timestamps.set(server.id, NOW);
+  await checkOfflineNodes(db, { siteSettings: settings });
+
+  assert.deepEqual(messages.map(message => message.text), [
+    [
+      '❌ Node Offline Alert',
+      '[GroupA] DE-01, Server 2, Server 3',
+      '[GroupA] DE-01  Last report: No reports',
+      'Server 2  Last report: No reports',
+      'Server 3  Last report: No reports'
+    ].join('\n'),
+    '✅ Node Recovered\n[GroupA] DE-01, Server 2, Server 3\n[GroupA] DE-01\nServer 2\nServer 3'
+  ]);
+});
+
 test('offline check does no history/state work when every node is disabled and skips D1 failures', async t => {
   const messages = setup(t);
   const settings = makeSettings();
@@ -328,6 +357,37 @@ test('offline check does no history/state work when every node is disabled and s
   assert.equal(db.stats.offline, 0);
   assert.equal(db.stats.writes, 0);
   assert.equal(messages.length, 0);
+});
+
+test('resource alerts show server groups and keep same-name server metrics separate', async t => {
+  const messages = setup(t);
+  const settings = makeSettings({
+    notification_language: 'en',
+    notification_template: '{{emoji}} {{event}}\n{{clients}}\n{{message}}',
+    resource_alert_rules: [
+      { id: 'cpu', metric: 'cpu', threshold: 80, intervalMinutes: 5 },
+      { id: 'ram', metric: 'ram', threshold: 80, intervalMinutes: 5 }
+    ]
+  });
+  const db = makeDb(settings, [
+    makeServer(1, { name: 'DE-01', server_group: 'GroupA' }),
+    makeServer(2, { name: 'DE-01', server_group: 'GroupB' })
+  ]);
+  const { env, broadcaster } = makeEnv(db);
+  seedSamples(broadcaster, 'server-1', Array(5).fill(90));
+  seedSamples(broadcaster, 'server-2', Array(5).fill(90));
+  for (const sample of broadcaster.resourceAlertWindows.get('server-2').samples) {
+    sample.cpu = 95;
+  }
+
+  await checkResourceAlerts(env, { siteSettings: settings });
+
+  assert.deepEqual(messages.map(message => message.text), [[
+    '❌ Resource Load Alert',
+    '[GroupA] DE-01, [GroupB] DE-01',
+    '[GroupA] DE-01  CPU 90.0%  RAM 90.0%',
+    '[GroupB] DE-01  CPU 95.0%  RAM 90.0%'
+  ].join('\n')]);
 });
 
 for (const mode of ['average', 'continuous']) {

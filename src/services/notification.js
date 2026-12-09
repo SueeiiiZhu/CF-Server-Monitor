@@ -294,20 +294,28 @@ function formatConciseResourceMetric(metric, valueKey, messages) {
   return `${label} ${formatResourceMetricValue(metric, value)}`;
 }
 
+function formatNotificationServerLabel(server) {
+  const name = String(server?.name || '').trim();
+  const group = String(server?.server_group || '').trim();
+  return group ? `[${group}] ${name}` : name;
+}
+
 function buildGroupedResourceAlertEntries(nodes, valueKey, messages) {
   const groups = new Map();
 
   for (const item of Array.isArray(nodes) ? nodes : []) {
-    const serverName = String(item?.server?.name || '').trim();
-    if (!serverName) continue;
+    const server = item?.server;
+    const name = String(server?.name || '').trim();
+    if (!name) continue;
 
     const sourceMetrics = item.alert?.metrics || item.metrics || [];
     if (!Array.isArray(sourceMetrics) || sourceMetrics.length === 0) continue;
 
-    let group = groups.get(serverName);
+    const key = server.id == null ? `name:${name}` : `id:${server.id}`;
+    let group = groups.get(key);
     if (!group) {
-      group = { serverName, metrics: [], seen: new Set() };
-      groups.set(serverName, group);
+      group = { serverName: formatNotificationServerLabel(server), metrics: [], seen: new Set() };
+      groups.set(key, group);
     }
 
     for (const metric of sourceMetrics) {
@@ -1235,7 +1243,7 @@ export async function checkOfflineNodes(db, options = {}) {
 
       if (isOffline && !alertState[s.id]) {
         offlineNodes.push({
-          name: s.name,
+          label: formatNotificationServerLabel(s),
           lastReportTime
         });
         alertState[s.id] = true;
@@ -1254,25 +1262,26 @@ export async function checkOfflineNodes(db, options = {}) {
     const messages = getNotificationMessages(siteSettings);
     if (offlineNodes.length > 0) {
       const nodeList = offlineNodes
-        .map(n => `${n.name}  ${messages.lastReport(formatLastReportTime(n.lastReportTime, siteSettings))}`)
+        .map(n => `${n.label}  ${messages.lastReport(formatLastReportTime(n.lastReportTime, siteSettings))}`)
         .join('\n');
       const msg = nodeList;
       await sendNotification(siteSettings, msg, {
         event: messages.events.offline,
         emoji: '❌',
-        clients: offlineNodes.map(n => n.name),
+        clients: offlineNodes.map(n => n.label),
         count: offlineNodes.length,
         message: nodeList
       });
     }
 
     if (recoveredNodes.length > 0) {
-      const nodeList = recoveredNodes.map(n => n.name).join('\n');
+      const clients = recoveredNodes.map(formatNotificationServerLabel);
+      const nodeList = clients.join('\n');
       const msg = nodeList;
       await sendNotification(siteSettings, msg, {
         event: messages.events.recovered,
         emoji: '✅',
-        clients: recoveredNodes.map(n => n.name),
+        clients,
         count: recoveredNodes.length,
         message: nodeList
       });
